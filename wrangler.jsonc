@@ -1,0 +1,12 @@
+// For local development only (`pnpm dev`, which runs `wrangler dev` with a
+// local D1 database and R2 bucket). The apps upload dist/aktar-edge.mjs to
+// the user's account through the Cloudflare API with the same bindings; see
+// docs/aktar-edge.md in the Mac app's repository. Never deploy from here.
+{
+  "name": "aktar-edge-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [{ "binding": "DB", "database_name": "aktar-edge-dev", "database_id": "00000000-0000-0000-0000-000000000000" }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "aktar-dev" }],
+  "vars": { "EDGE_KEY": "edge_dev-key-only-for-wrangler-dev-000000000" }
+}

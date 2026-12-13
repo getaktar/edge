@@ -1,0 +1,29 @@
+{
+  "name": "aktar-edge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aktar Edge: an optional Cloudflare Worker in your own account that adds view counts, download limits, long private links, comments and link-keeping moves to the files Aktar uploads to your bucket.",
+  "homepage": "https://getaktar.com/edge/",
+  "license": "MIT",
+  "author": "Mert Topuz",
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node scripts/build.mjs && vitest run",
+    "check:dist": "node scripts/build.mjs --check",
+    "dev": "wrangler dev"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261203.1",
+    "esbuild": "^0.28.2",
+    "miniflare": "4.20260730.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "4.171.0"
+  }
+}

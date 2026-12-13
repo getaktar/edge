@@ -1,0 +1,19 @@
+allowBuilds:
+  # esbuild powers Astro's build and workerd is the runtime `wrangler dev` boots.
+  # pnpm 11 fails the install in CI (the Cloudflare build) when a dependency's
+  # install script is neither allowed nor denied here.
+  esbuild: true
+  workerd: true
+
+# Skip versions published in the last 7 days (in minutes), so a hijacked release
+# is usually caught and pulled before a build can install it.
+minimumReleaseAge: 10080
+
+overrides:
+  # wrangler/miniflare pull ws 8.21 (DoS advisory fixed in 8.23.0).
+  ws: ^8.23.1
+  # wrangler's miniflare pins sharp 0.35.4 (GHSA-wq5f-xc86-pv6w); drop this
+  # once it moves to 0.35.5 or later.
+  sharp: ^0.35.5
+  # miniflare also pins undici 7.29.1 (DoS and SRI advisories fixed in 7.30.1).
+  miniflare>undici: ^7.30.1

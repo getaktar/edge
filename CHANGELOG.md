@@ -1,0 +1,21 @@
+# Changelog
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-13
+
+First version, set up by Mac, Windows, Linux, iOS and Android Aktar from
+their destination settings.
+
+- Serves the bucket's files as they are (ranges, ETags, HEAD), from the R2
+  binding or from S3-compatible origins in order.
+- View and download counts per file, bots counted apart, first view,
+  download limit and comment events for the apps and for ntfy or a webhook.
+- Download limits (1 to 100) under `aktar-limited/`; the file is deleted
+  after the last allowed download.
+- Long private links signed with the edge key, any expiry, closable.
+- Comments and reactions on share pages, off per page until turned on,
+  rate limited, Turnstile when set up.
+- Origins for moving to another bucket while links keep working.
+- Redirects for links from another service, used only for missing keys.
+- Creates and upgrades its D1 schema itself.
