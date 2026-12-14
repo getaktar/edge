@@ -126,5 +126,8 @@ describe('comments and reactions', () => {
     expect(after.comments.find((c) => c.id === first.id)).toBeUndefined();
     await h.admin('pages', { method: 'PUT', body: { page: PAGE, comments: false, reactions: false } });
     expect(await (await h.fetch('/' + PAGE)).text()).toBe(HTML);
+    const settings = await (await h.admin(`pages?page=${encodeURIComponent(PAGE)}`)).json<{ comments: boolean; reactionCounts: Record<string, number> }>();
+    expect(settings.comments).toBe(false);
+    expect(settings.reactionCounts['👍']).toBe(2);
   });
 });

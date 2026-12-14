@@ -124,7 +124,9 @@ export async function admin(env: Env, request: Request, url: URL, route: string)
         page,
         comments: settings?.comments === 1,
         reactions: settings?.reactions === 1,
-        reactionCounts: settings ? await reactionCounts(env, page) : {},
+        // Counts stay readable after the page's comments and reactions are
+        // turned off (the settings row is gone then, the counts aren't).
+        reactionCounts: await reactionCounts(env, page),
       });
     }
   }
