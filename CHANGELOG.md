@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-13
+## [1.0.0] - 2026-12-18
 
 First version, set up by Mac, Windows, Linux, iOS and Android Aktar from
 their destination settings.
@@ -19,3 +19,7 @@ their destination settings.
 - Origins for moving to another bucket while links keep working.
 - Redirects for links from another service, used only for missing keys.
 - Creates and upgrades its D1 schema itself.
+- Never serves a limited key below another folder (such as a copy in the
+  bucket's Trash), so it can't be downloaded past its limit.
+- `forget` drops a deleted file's counts, events, limit, share page
+  settings, comments and reactions.
