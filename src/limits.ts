@@ -33,6 +33,15 @@ export function isLimitedKey(key: string): boolean {
   return key.startsWith(LIMITED_PREFIX);
 }
 
+/**
+ * A limited key somewhere below another folder, such as a copy in the
+ * bucket's Trash (.aktar-trash/<day>/aktar-limited/...). The Worker never
+ * serves one: it would hand out a limited file without its limit.
+ */
+export function isNestedLimitedKey(key: string): boolean {
+  return key.includes(`/${LIMITED_PREFIX}`);
+}
+
 export async function getLimit(env: Env, key: string): Promise<LimitRow | null> {
   return env.DB.prepare(`SELECT * FROM limits WHERE key = ?`).bind(key).first<LimitRow>();
 }

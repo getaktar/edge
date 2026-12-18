@@ -14,6 +14,13 @@ describe('download limits', () => {
     expect((await h.fetch('/' + KEY)).status).toBe(404);
   });
 
+  it('never serves a limited key below another folder, such as a Trash copy', async () => {
+    const trashed = '.aktar-trash/2026-12-18/' + KEY;
+    await h.put(trashed, 'secret report', 'application/pdf');
+    expect((await h.fetch('/' + trashed)).status).toBe(404);
+    expect((await h.fetch('/' + trashed, { method: 'HEAD' })).status).toBe(404);
+  });
+
   it('validates limits', async () => {
     expect((await h.admin('limits', { method: 'PUT', body: { key: 'a/b.pdf', max: 1 } })).status).toBe(400);
     expect((await h.admin('limits', { method: 'PUT', body: { key: KEY, max: 0 } })).status).toBe(400);

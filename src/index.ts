@@ -11,7 +11,7 @@ import type { Env } from './env';
 import { APP, FEATURES, RESERVED, VERSION, error, isBot, isUnfurler, json, keyFromPath, notFound } from './env';
 import { getFeedback, inject, pageSettings, postComment, postReaction, widgetScript } from './feedback';
 import { readConfig } from './config';
-import { getLimit, isLimitedKey, takeDownload } from './limits';
+import { getLimit, isLimitedKey, isNestedLimitedKey, takeDownload } from './limits';
 import { deleteObject, fetchObject, type Fetched } from './origins';
 import { findRedirect } from './redirects';
 import { SCHEMA, ensureSchema } from './schema';
@@ -57,7 +57,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext, url: UR
     return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
   }
   const key = keyFromPath(path);
-  if (!key) return notFound();
+  if (!key || isNestedLimitedKey(key)) return notFound();
   if (isLimitedKey(key)) return limited(request, env, ctx, key);
 
   const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD');
@@ -158,7 +158,7 @@ async function signedLink(request: Request, env: Env, ctx: ExecutionContext, url
   const revoked = await env.DB.prepare(`SELECT 1 AS r FROM revoked WHERE sig = ?`).bind(check.sig).first();
   if (revoked) return new Response('This link was closed by its owner.', { status: 410, headers: { 'content-type': 'text/plain; charset=utf-8', ...PRIVATE_HEADERS } });
   const key = check.payload.k;
-  if (isLimitedKey(key)) return notFound();
+  if (isLimitedKey(key) || isNestedLimitedKey(key)) return notFound();
   const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD');
   if (!fetched) return notFound();
   const hit = classify(key, request, isBot(request));
