@@ -1,7 +1,7 @@
 // Runs the built Worker (dist/aktar-edge.mjs, the exact file the apps
 // upload) in Miniflare with a local D1 database and R2 bucket.
 
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 
 export const EDGE_KEY = 'edge_test-key-for-miniflare-00000000000000000000';
@@ -33,11 +33,11 @@ export const BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit
 export async function start(options: { r2?: boolean } = {}): Promise<Harness> {
   const outbound: Outbound[] = [];
   const replies = new Map<string, () => Response>();
-  const mf = new Miniflare({
+  // Miniflare 5 takes a new options shape; this harness keeps the v4 one.
+  const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true,
     scriptPath: fileURLToPath(new URL('../dist/aktar-edge.mjs', import.meta.url)),
-    // Miniflare 4's workerd predates the bundle's date; the code needs nothing newer.
-    compatibilityDate: '2026-07-01',
+    compatibilityDate: '2026-12-01',
     d1Databases: ['DB'],
     r2Buckets: options.r2 === false ? [] : ['BUCKET'],
     bindings: { EDGE_KEY },
@@ -55,7 +55,7 @@ export async function start(options: { r2?: boolean } = {}): Promise<Harness> {
       for (const [prefix, reply] of replies) if (request.url.startsWith(prefix)) return reply();
       return new Response('ok');
     },
-  });
+  }));
   await mf.ready;
   const harness: Harness = {
     mf,

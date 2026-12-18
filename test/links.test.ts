@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { fileURLToPath } from 'node:url';
 import { start, type Harness } from './helpers';
 
@@ -16,14 +16,14 @@ afterAll(() => h.dispose());
 describe('signed links match the shared vectors', () => {
   // A Worker set up with the vector key signs exactly the vector tokens.
   it('signs like scripts/vectors.mjs', async () => {
-    const mf = new Miniflare({
+    const mf = new Miniflare(convertV4MiniflareOptions({
       modules: true,
       scriptPath: fileURLToPath(new URL('../dist/aktar-edge.mjs', import.meta.url)),
-      compatibilityDate: '2026-07-01',
+      compatibilityDate: '2026-12-01',
       d1Databases: ['DB'],
       r2Buckets: ['BUCKET'],
       bindings: { EDGE_KEY: vectors.edgeKey },
-    });
+    }));
     try {
       for (const link of vectors.links) {
         const response = await mf.dispatchFetch('https://files.example.com/_aktar/v1/admin/links', {
