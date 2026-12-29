@@ -3,6 +3,10 @@
 // separate migration step. Statements are idempotent; SCHEMA goes up by one
 // for every change, with the steps for it in MIGRATIONS.
 
+import { primeConfig } from './config';
+import type { Env } from './env';
+import { primeOrigins, type OriginRow } from './origins';
+
 export const SCHEMA = 1;
 
 const V1 = [
@@ -94,9 +98,9 @@ export const MIGRATIONS: Record<number, string[]> = { 1: V1 };
 let ready: Promise<void> | null = null;
 
 /** Brings the database up to SCHEMA once per isolate. */
-export function ensureSchema(db: D1Database): Promise<void> {
+export function ensureSchema(env: Env): Promise<void> {
   if (!ready) {
-    ready = migrate(db).catch((error) => {
+    ready = migrate(env).catch((error) => {
       ready = null;
       throw error;
     });
@@ -109,11 +113,19 @@ export function resetSchemaCache(): void {
   ready = null;
 }
 
-async function migrate(db: D1Database): Promise<void> {
+async function migrate(env: Env): Promise<void> {
+  const db = env.DB;
   let current = 0;
   try {
-    const row = await db.prepare(`SELECT v FROM meta WHERE k = 'schema'`).first<{ v: string }>();
-    current = row ? Number(row.v) || 0 : 0;
+    // The settings and origins come along in the same round trip, so a new
+    // isolate doesn't ask for them one by one.
+    const [meta, origins] = await db.batch([db.prepare(`SELECT k, v FROM meta`), db.prepare(`SELECT * FROM origins ORDER BY position`)]);
+    const rows = (meta.results ?? []) as { k: string; v: string }[];
+    current = Number(rows.find((row) => row.k === 'schema')?.v) || 0;
+    if (current >= SCHEMA) {
+      primeConfig(rows);
+      primeOrigins((origins.results ?? []) as unknown as OriginRow[]);
+    }
   } catch {
     current = 0;
   }

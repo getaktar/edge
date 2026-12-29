@@ -49,6 +49,19 @@ describe('forget', () => {
     for (const table of ['pages', 'comments', 'reactions']) expect(await count(table, 'page', KEPT + '.html')).toBe(1);
   });
 
+  it('drops 100 keys in one request', async () => {
+    const db = await h.db();
+    const keys = Array.from({ length: 100 }, (_, i) => `many/${i}.png`);
+    await db.batch(keys.map((key) => db.prepare(`INSERT INTO events (kind, key, at) VALUES ('first_view', ?, 1)`).bind(key)));
+    await db.batch(keys.map((key) => db.prepare(`INSERT INTO stats (key, views) VALUES (?, 1)`).bind(key)));
+    expect((await h.admin('forget', { method: 'POST', body: { keys } })).status).toBe(200);
+    for (const table of ['events', 'stats']) {
+      const left = await db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE key LIKE 'many/%'`).first<{ n: number }>();
+      expect(left?.n).toBe(0);
+    }
+    expect(await count('stats', 'key', KEPT)).toBe(1);
+  });
+
   it('takes up to 100 keys and needs the edge key', async () => {
     expect((await h.admin('forget', { method: 'POST', body: { keys: [] } })).status).toBe(200);
     expect((await h.admin('forget', { method: 'POST', body: {} })).status).toBe(400);

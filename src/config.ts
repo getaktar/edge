@@ -31,11 +31,17 @@ export function clearConfigCache(): void {
   cache = null;
 }
 
+/** Fills the cache with rows already read. */
+export function primeConfig(rows: { k: string; v: string }[]): Map<string, string> {
+  const map = new Map(rows.map((row) => [row.k, row.v]));
+  cache = { at: Date.now(), values: map };
+  return map;
+}
+
 async function values(env: Env): Promise<Map<string, string>> {
   if (cache && Date.now() - cache.at < 30_000) return cache.values;
   const { results } = await env.DB.prepare(`SELECT k, v FROM meta`).all<{ k: string; v: string }>();
-  cache = { at: Date.now(), values: new Map((results ?? []).map((row) => [row.k, row.v])) };
-  return cache.values;
+  return primeConfig(results ?? []);
 }
 
 export async function readConfig(env: Env): Promise<Config> {

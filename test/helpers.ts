@@ -2,6 +2,7 @@
 // upload) in Miniflare with a local D1 database and R2 bucket.
 
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const EDGE_KEY = 'edge_test-key-for-miniflare-00000000000000000000';
@@ -25,18 +26,61 @@ export interface Harness {
   bucket(): Promise<R2Bucket>;
   db(): Promise<D1Database>;
   settle(): Promise<void>;
+  /** With `controls`: makes D1 fail, or moves the Worker's clock forward. */
+  control(change: { fail?: boolean; skip?: number }): Promise<void>;
   dispose(): Promise<void>;
 }
 
 export const BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Safari/605.1.15';
 
-export async function start(options: { r2?: boolean } = {}): Promise<Harness> {
+// Around the built Worker: a D1 that can fail and a clock that can jump, so
+// the tests can look at an isolate whose 30 second caches are old.
+const CONTROLS = `
+import edge from './aktar-edge.mjs';
+const now = Date.now.bind(Date);
+let skipped = 0, fail = false;
+Date.now = () => now() + skipped;
+const check = () => {
+  if (fail) throw new Error('D1_ERROR: over the daily limit');
+};
+const statement = (real) => ({
+  real,
+  bind: (...args) => statement(real.bind(...args)),
+  first: async (...args) => (check(), real.first(...args)),
+  all: async () => (check(), real.all()),
+  run: async () => (check(), real.run()),
+});
+const database = (real) => ({
+  prepare: (sql) => statement(real.prepare(sql)),
+  batch: async (list) => (check(), real.batch(list.map((s) => s.real))),
+});
+export default {
+  fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === '/__control') {
+      if (url.searchParams.has('fail')) fail = url.searchParams.get('fail') === 'true';
+      skipped += Number(url.searchParams.get('skip') ?? 0);
+      return new Response('ok');
+    }
+    return edge.fetch(request, { ...env, DB: database(env.DB) }, ctx);
+  },
+};`;
+
+export async function start(options: { r2?: boolean; controls?: boolean } = {}): Promise<Harness> {
   const outbound: Outbound[] = [];
   const replies = new Map<string, () => Response>();
   // Miniflare 5 takes a new options shape; this harness keeps the v4 one.
+  const worker = fileURLToPath(new URL('../dist/aktar-edge.mjs', import.meta.url));
+  const script = options.controls
+    ? {
+        modules: [
+          { type: 'ESModule' as const, path: 'controls.mjs', contents: CONTROLS },
+          { type: 'ESModule' as const, path: 'aktar-edge.mjs', contents: readFileSync(worker, 'utf8') },
+        ],
+      }
+    : { modules: true as const, scriptPath: worker };
   const mf = new Miniflare(convertV4MiniflareOptions({
-    modules: true,
-    scriptPath: fileURLToPath(new URL('../dist/aktar-edge.mjs', import.meta.url)),
+    ...script,
     compatibilityDate: '2026-12-01',
     d1Databases: ['DB'],
     r2Buckets: options.r2 === false ? [] : ['BUCKET'],
@@ -83,6 +127,9 @@ export async function start(options: { r2?: boolean } = {}): Promise<Harness> {
     async settle() {
       // waitUntil work (counting, events) finishes shortly after the response.
       await new Promise((resolve) => setTimeout(resolve, 150));
+    },
+    async control(change) {
+      await mf.dispatchFetch(`${ORIGIN}/__control?${new URLSearchParams(Object.entries(change).map(([k, v]) => [k, String(v)]))}`);
     },
     dispose: () => mf.dispose(),
   };

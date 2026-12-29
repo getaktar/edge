@@ -79,15 +79,19 @@ export async function admin(env: Env, request: Request, url: URL, route: string)
       return error(400, 'keys must be a list of up to 100 object keys.');
     }
     const keys = [...new Set(raw as string[])];
-    const statements = keys.flatMap((key) => [
-      env.DB.prepare(`DELETE FROM stats WHERE key = ?`).bind(key),
-      env.DB.prepare(`DELETE FROM events WHERE key = ?`).bind(key),
-      env.DB.prepare(`DELETE FROM limits WHERE key = ?`).bind(key),
-      env.DB.prepare(`DELETE FROM pages WHERE page = ?`).bind(key),
-      env.DB.prepare(`DELETE FROM comments WHERE page = ?`).bind(key),
-      env.DB.prepare(`DELETE FROM reactions WHERE page = ?`).bind(key),
-    ]);
-    if (statements.length > 0) await env.DB.batch(statements);
+    if (keys.length > 0) {
+      // 100 keys are also the most parameters D1 takes in one statement.
+      const list = keys.map(() => '?').join(', ');
+      const remove = (table: string, column: string) => env.DB.prepare(`DELETE FROM ${table} WHERE ${column} IN (${list})`).bind(...keys);
+      await env.DB.batch([
+        remove('stats', 'key'),
+        remove('events', 'key'),
+        remove('limits', 'key'),
+        remove('pages', 'page'),
+        remove('comments', 'page'),
+        remove('reactions', 'page'),
+      ]);
+    }
     return json({ ok: true });
   }
 

@@ -14,7 +14,7 @@ describe('info and admin access', () => {
     expect(response.status).toBe(200);
     const body = await response.json<{ app: string; version: string; schema: number; features: string[] }>();
     expect(body.app).toBe('aktar-edge');
-    expect(body.version).toBe('1.0.0');
+    expect(body.version).toBe('1.0.1');
     expect(body.schema).toBe(1);
     expect(body.features).toContain('limits');
   });
@@ -29,7 +29,7 @@ describe('info and admin access', () => {
     const response = await h.admin('status');
     expect(response.status).toBe(200);
     const body = await response.json<{ version: string; r2: boolean; counts: { keys: number } }>();
-    expect(body.version).toBe('1.0.0');
+    expect(body.version).toBe('1.0.1');
     expect(body.r2).toBe(true);
     expect(EDGE_KEY.length).toBeGreaterThan(10);
   });

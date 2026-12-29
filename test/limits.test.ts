@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { start, type Harness } from './helpers';
 
@@ -60,6 +61,50 @@ describe('download limits', () => {
 
     const events = await (await h.admin('events')).json<{ events: { kind: string; key: string; detail: string | null }[] }>();
     expect(events.events.find((e) => e.kind === 'limit_reached')).toMatchObject({ key: KEY, detail: 'deleted' });
+  });
+
+  it('sends the last download with its length', async () => {
+    const files: [string, Uint8Array | string][] = [
+      ['aktar-limited/len00000000000000000000/big.bin', new Uint8Array(3_000_000).fill(7)],
+      ['aktar-limited/len00000000000000000001/empty.txt', ''],
+    ];
+    for (const [key, body] of files) {
+      await h.put(key, body);
+      await h.admin('limits', { method: 'PUT', body: { key, max: 1 } });
+      const response = await h.fetch('/' + key);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe(String(body.length));
+      expect((await response.arrayBuffer()).byteLength).toBe(body.length);
+      await h.settle();
+      expect(await (await h.bucket()).head(key)).toBeNull();
+    }
+  });
+
+  it('counts a last download that starts as a range from the first byte', async () => {
+    const key = 'aktar-limited/rng00000000000000000000/a.txt';
+    await h.put(key, 'abcdef');
+    await h.admin('limits', { method: 'PUT', body: { key, max: 1 } });
+    const response = await h.fetch('/' + key, { headers: { range: 'bytes=0-2' } });
+    expect(response.status).toBe(206);
+    expect(response.headers.get('content-length')).toBe('3');
+    expect(await response.text()).toBe('abc');
+    await h.settle();
+    expect((await h.fetch('/' + key)).status).toBe(404);
+  });
+
+  it('sends an encoded last download whole', async () => {
+    const key = 'aktar-limited/gzp00000000000000000000/page.txt';
+    const text = 'compressed text '.repeat(5000);
+    const bucket = await h.bucket();
+    await bucket.put(key, gzipSync(text), { httpMetadata: { contentType: 'text/plain', contentEncoding: 'gzip' } });
+    await h.admin('limits', { method: 'PUT', body: { key, max: 2, deleteFile: false } });
+    const read = async () => {
+      const response = await h.fetch('/' + key, { headers: { 'accept-encoding': 'gzip' } });
+      return { status: response.status, body: Buffer.from(await response.arrayBuffer()).toString('base64') };
+    };
+    const first = await read();
+    // The last one is the same as any other.
+    expect(await read()).toEqual(first);
   });
 
   it('keeps the file when asked to', async () => {

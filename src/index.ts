@@ -40,16 +40,15 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext, url: UR
     return json({ app: APP, version: VERSION, schema: SCHEMA, features: FEATURES }, 200, { 'access-control-allow-origin': '*' });
   }
 
-  await ensureSchema(env.DB);
-
   if (path.startsWith(`/${RESERVED}`)) {
     const rest = path.slice(RESERVED.length + 1);
+    if (rest.startsWith('s/') && (request.method === 'GET' || request.method === 'HEAD')) return signedLink(request, env, ctx, url, rest.slice(2));
+    await ensureSchema(env);
     if (rest.startsWith('v1/admin/')) return admin(env, request, url, rest.slice('v1/admin/'.length).replace(/\/$/, ''));
     if (rest === 'v1/feedback' && request.method === 'GET') return getFeedback(env, url);
     if (rest === 'v1/feedback/comment' && request.method === 'POST') return postComment(env, request, url, ctx);
     if (rest === 'v1/feedback/reaction' && request.method === 'POST') return postReaction(env, request, url);
     if (rest === 'v1/feedback.js' && request.method === 'GET') return widgetScript();
-    if (rest.startsWith('s/') && (request.method === 'GET' || request.method === 'HEAD')) return signedLink(request, env, ctx, url, rest.slice(2));
     return notFound();
   }
 
@@ -60,7 +59,14 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext, url: UR
   if (!key || isNestedLimitedKey(key)) return notFound();
   if (isLimitedKey(key)) return limited(request, env, ctx, key);
 
-  const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD');
+  const ready = ensureSchema(env);
+  // The page's settings are read next to the page itself. When the database
+  // fails the page still goes out, without comments.
+  const feedback =
+    key.endsWith('.html') && request.method === 'GET'
+      ? ready.then(() => Promise.all([pageSettings(env, key), readConfig(env)])).catch(() => 'failed' as const)
+      : null;
+  const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD', { ready, lastKnown: true });
   if (!fetched) {
     const target = await findRedirect(env, url.hostname, path);
     if (target) return Response.redirect(target.startsWith('/') ? url.origin + target : target, 301);
@@ -70,10 +76,14 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext, url: UR
   if (hit && fetched.status < 300) ctx.waitUntil(count(env, key, hit, country(request)).catch(() => {}));
 
   let response = toResponse(fetched, request.method);
-  if (key.endsWith('.html') && request.method === 'GET' && fetched.status === 200 && (fetched.headers.get('content-type') ?? '').startsWith('text/html')) {
-    const settings = await pageSettings(env, key);
+  if (feedback && fetched.status === 200 && (fetched.headers.get('content-type') ?? '').startsWith('text/html')) {
+    const answer = await feedback;
+    if (answer === 'failed') {
+      response.headers.set('cache-control', 'no-store');
+      return response;
+    }
+    const [settings, config] = answer;
     if (settings) {
-      const config = await readConfig(env);
       response = inject(response, key, settings, settings.comments === 1 && config.hasTurnstileSecret && !!config.turnstileSiteKey);
       response.headers.set('cache-control', 'no-store');
       response.headers.delete('content-length');
@@ -93,23 +103,24 @@ const PRIVATE_HEADERS = { 'cache-control': 'private, no-store', 'x-robots-tag': 
 
 /** A file with a download limit (E2). */
 async function limited(request: Request, env: Env, ctx: ExecutionContext, key: string): Promise<Response> {
-  const row = await getLimit(env, key);
-  if (!row || row.used >= row.max) return notFound();
+  const ready = ensureSchema(env);
+  const allowed = ready.then(() => getLimit(env, key)).then((row) => !!row && row.used < row.max);
   const range = request.headers.get('range');
   const continuing = !!range && !/^bytes=0-/.test(range.trim());
   // HEAD, unfurlers (a chat app making a preview card) and the rest of a
   // file already started don't use up a download.
   if (request.method === 'HEAD' || continuing) {
-    const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD');
+    const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD', { ready, allowed });
     return fetched ? toResponse(fetched, request.method, PRIVATE_HEADERS) : notFound();
   }
   if (isUnfurler(request)) {
+    if (!(await allowed)) return notFound();
     return new Response('This link has a download limit, so it has no preview.', {
       status: 403,
       headers: { 'content-type': 'text/plain; charset=utf-8', ...PRIVATE_HEADERS },
     });
   }
-  const fetched = await fetchObject(env, key, request, 'GET');
+  const fetched = await fetchObject(env, key, request, 'GET', { ready, allowed });
   if (!fetched || fetched.status >= 300) {
     await fetched?.body?.cancel();
     return notFound();
@@ -126,7 +137,7 @@ async function limited(request: Request, env: Env, ctx: ExecutionContext, key: s
     return toResponse(fetched, 'GET', PRIVATE_HEADERS);
   }
   // The last allowed download: delete the file once it has gone out.
-  const { readable, writable } = new TransformStream();
+  const { readable, writable } = passThrough(fetched.headers);
   ctx.waitUntil(
     fetched.body
       .pipeTo(writable)
@@ -134,6 +145,18 @@ async function limited(request: Request, env: Env, ctx: ExecutionContext, key: s
       .then(() => finish(env, key, taken.delete_file === 1, country(request))),
   );
   return toResponse({ ...fetched, body: readable }, 'GET', PRIVATE_HEADERS);
+}
+
+/**
+ * The runtime's own pass-through streams: they copy outside JavaScript, and
+ * the one with a length keeps Content-Length, so the visitor's browser shows
+ * progress and notices a cut download.
+ */
+function passThrough(headers: Headers): IdentityTransformStream {
+  const length = headers.get('content-length');
+  // An encoded body may be decoded on the way, so its length wouldn't match.
+  if (length === null || !/^\d+$/.test(length) || headers.has('content-encoding')) return new IdentityTransformStream();
+  return new FixedLengthStream(Number(length));
 }
 
 async function finish(env: Env, key: string, deleteFile: boolean, where: string | null): Promise<void> {
@@ -155,11 +178,13 @@ async function signedLink(request: Request, env: Env, ctx: ExecutionContext, url
       headers: { 'content-type': 'text/plain; charset=utf-8', ...PRIVATE_HEADERS },
     });
   }
-  const revoked = await env.DB.prepare(`SELECT 1 AS r FROM revoked WHERE sig = ?`).bind(check.sig).first();
-  if (revoked) return new Response('This link was closed by its owner.', { status: 410, headers: { 'content-type': 'text/plain; charset=utf-8', ...PRIVATE_HEADERS } });
+  const ready = ensureSchema(env);
+  const revoked = ready.then(() => env.DB.prepare(`SELECT 1 AS r FROM revoked WHERE sig = ?`).bind(check.sig).first());
+  const closed = () => new Response('This link was closed by its owner.', { status: 410, headers: { 'content-type': 'text/plain; charset=utf-8', ...PRIVATE_HEADERS } });
   const key = check.payload.k;
-  if (isLimitedKey(key) || isNestedLimitedKey(key)) return notFound();
-  const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD');
+  if (isLimitedKey(key) || isNestedLimitedKey(key)) return (await revoked) ? closed() : notFound();
+  const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD', { ready, allowed: revoked.then((row) => !row) });
+  if (await revoked) return closed();
   if (!fetched) return notFound();
   const hit = classify(key, request, isBot(request));
   if (hit && fetched.status < 300) ctx.waitUntil(count(env, key, hit, country(request)).catch(() => {}));

@@ -1,6 +1,6 @@
 {
   "name": "aktar-edge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Aktar Edge: an optional Cloudflare Worker in your own account that adds view counts, download limits, long private links, comments and link-keeping moves to the files Aktar uploads to your bucket.",
   "homepage": "https://getaktar.com/edge/",

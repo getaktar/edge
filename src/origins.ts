@@ -54,16 +54,24 @@ export function clearOriginCache(): void {
   cache = null;
 }
 
+/** Fills the cache with rows already read. */
+export function primeOrigins(rows: OriginRow[]): OriginRow[] {
+  cache = { at: Date.now(), rows };
+  return rows;
+}
+
 export async function listOrigins(env: Env): Promise<OriginRow[]> {
   if (cache && Date.now() - cache.at < 30_000) return cache.rows;
   const { results } = await env.DB.prepare(`SELECT * FROM origins ORDER BY position`).all<OriginRow>();
-  cache = { at: Date.now(), rows: results ?? [] };
-  return cache.rows;
+  return primeOrigins(results ?? []);
 }
 
 /** The origins to try for a read: the stored list, or the R2 binding alone. */
 export async function activeOrigins(env: Env): Promise<OriginRow[]> {
-  const rows = await listOrigins(env);
+  return withDefault(env, await listOrigins(env));
+}
+
+function withDefault(env: Env, rows: OriginRow[]): OriginRow[] {
   if (rows.length > 0) return rows;
   return env.BUCKET ? [{ id: 'r2', position: 0, kind: 'r2', endpoint: null, bucket: null, region: null, path_style: 0, access_key_id: null, secret_sealed: null }] : [];
 }
@@ -128,16 +136,68 @@ export interface Fetched {
 
 const PASS_HEADERS = ['content-type', 'content-length', 'content-range', 'content-disposition', 'content-encoding', 'content-language', 'cache-control', 'etag', 'last-modified', 'accept-ranges', 'expires'];
 
-/** Reads `key` from the first origin that has it. Null when none does. */
-export async function fetchObject(env: Env, key: string, request: Request, method: 'GET' | 'HEAD'): Promise<Fetched | null> {
-  for (const origin of await activeOrigins(env)) {
-    const found = origin.kind === 'r2' ? await fromR2(env, key, request, method) : await fromS3(env, origin, key, request, method);
-    if (found) return { ...found, origin: origin.id };
-  }
-  return null;
+type Found = Omit<Fetched, 'origin'>;
+
+function read(env: Env, origin: OriginRow, key: string, request: Request, method: 'GET' | 'HEAD'): Promise<Found | null> {
+  return origin.kind === 'r2' ? fromR2(env, key, request, method) : fromS3(env, origin, key, request, method);
 }
 
-async function fromR2(env: Env, key: string, request: Request, method: 'GET' | 'HEAD'): Promise<Omit<Fetched, 'origin'> | null> {
+/** Whether both rows read the same objects with the same credentials. */
+function samePlace(a: OriginRow, b: OriginRow): boolean {
+  if (a.kind === 'r2' || b.kind === 'r2') return a.kind === b.kind;
+  return JSON.stringify({ ...a, position: 0 }) === JSON.stringify({ ...b, position: 0 });
+}
+
+export interface FetchOptions {
+  /** The database is set up. Resolves before the origin list is read. */
+  ready: Promise<void>;
+  /** Whether the visitor may have the object. Nothing is handed out before it says yes. */
+  allowed?: Promise<boolean>;
+  /** Fall back to the last list this isolate read when the database fails. */
+  lastKnown?: boolean;
+}
+
+/**
+ * Reads `key` from the first origin that has it. Null when none does, or
+ * when it isn't allowed. The likely first origin is read while the database
+ * still answers; what it returns is only used at that origin's place in the
+ * current list.
+ */
+export async function fetchObject(env: Env, key: string, request: Request, method: 'GET' | 'HEAD', options: FetchOptions): Promise<Fetched | null> {
+  const known = cache;
+  const guess: OriginRow | undefined = withDefault(env, known?.rows ?? [])[0];
+  const early = guess && read(env, guess, key, request, method);
+  // Looked at below, maybe only after the database has failed.
+  early?.catch(() => {});
+  let used = false;
+  try {
+    let failure: unknown = null;
+    const list = options.ready
+      .then(() => activeOrigins(env))
+      .catch((cause) => {
+        if (!options.lastKnown || !known) throw cause;
+        failure = cause;
+        return withDefault(env, known.rows);
+      });
+    const [allowed, origins] = await Promise.all([options.allowed ?? true, list]);
+    if (!allowed) return null;
+    for (const origin of origins) {
+      const isGuess = !!guess && samePlace(origin, guess);
+      const found = await (isGuess ? early! : read(env, origin, key, request, method));
+      if (found) {
+        used = isGuess;
+        return { ...found, origin: origin.id };
+      }
+    }
+    // An old list can't prove that the object is gone.
+    if (failure) throw failure;
+    return null;
+  } finally {
+    if (!used) void early?.then((found) => found?.body?.cancel()).catch(() => {});
+  }
+}
+
+async function fromR2(env: Env, key: string, request: Request, method: 'GET' | 'HEAD'): Promise<Found | null> {
   if (!env.BUCKET) return null;
   const headers = new Headers();
   if (method === 'HEAD') {
@@ -183,7 +243,7 @@ async function s3Target(env: Env, origin: OriginRow, key: string): Promise<{ cli
   return { client, url };
 }
 
-async function fromS3(env: Env, origin: OriginRow, key: string, request: Request, method: 'GET' | 'HEAD'): Promise<Omit<Fetched, 'origin'> | null> {
+async function fromS3(env: Env, origin: OriginRow, key: string, request: Request, method: 'GET' | 'HEAD'): Promise<Found | null> {
   const target = await s3Target(env, origin, key);
   if (!target) return null;
   const { client, url } = target;

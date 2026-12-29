@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-29
+
+- Files, share pages and private links start to load faster, most of all
+  after a quiet spell.
+- The last download of a limited file shows its size and progress.
+- When the account's D1 database can't answer, a Worker that has just been
+  in use keeps serving ordinary files and share pages. Limited and private
+  links stay closed.
+
 ## [1.0.0] - 2026-12-18
 
 First version, set up by Mac, Windows, Linux, iOS and Android Aktar from
