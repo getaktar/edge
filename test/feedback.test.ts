@@ -64,6 +64,26 @@ describe('comments and reactions', () => {
     expect(events.events.find((e) => e.kind === 'comment')).toMatchObject({ key: PAGE, detail: 'Nice\nshot' });
   });
 
+  it('answers with one round trip to the database, and only what is on', async () => {
+    const own = await start({ controls: true });
+    try {
+      await own.admin('pages', { method: 'PUT', body: { page: PAGE, comments: true, reactions: true } });
+      const db = await own.db();
+      await db.prepare(`INSERT INTO comments (page, name, body, at) VALUES (?, 'a', 'one', 1), (?, 'b', 'two', 2)`).bind(PAGE, PAGE).run();
+      await db.prepare(`INSERT INTO reactions (page, emoji, count) VALUES (?, '🎉', 3)`).bind(PAGE).run();
+      const get = async () => (await own.fetch(`/_aktar/v1/feedback?page=${encodeURIComponent(PAGE)}`)).json<{ comments: { body: string }[] | null; reactions: Record<string, number> | null }>();
+      const before = await own.control({ skip: 31_000 });
+      const all = await get();
+      expect((await own.control({})) - before).toBe(1);
+      expect(all.comments!.map((c) => c.body)).toEqual(['one', 'two']);
+      expect(all.reactions).toEqual({ '🎉': 3 });
+      await own.admin('pages', { method: 'PUT', body: { page: PAGE, comments: false, reactions: true } });
+      expect(await get()).toMatchObject({ comments: null, reactions: { '🎉': 3 } });
+    } finally {
+      await own.dispose();
+    }
+  });
+
   it('drops what bots put in the hidden field, refuses empty and long comments and other origins', async () => {
     expect((await comment({ body: 'spam', website: 'http://spam' })).status).toBe(200);
     expect((await comment({ body: '   ' })).status).toBe(400);

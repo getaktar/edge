@@ -1,6 +1,7 @@
 // The admin API the apps call: `Authorization: Bearer <edge key>` on every
 // request under /_aktar/v1/admin/.
 
+import { dropFromCache } from './cache';
 import { clearConfigCache, readConfig, writeConfig, type ConfigInput } from './config';
 import { sameSecret, signLink, verifyLink } from './crypto';
 import type { Env } from './env';
@@ -91,6 +92,7 @@ export async function admin(env: Env, request: Request, url: URL, route: string)
         remove('comments', 'page'),
         remove('reactions', 'page'),
       ]);
+      await dropFromCache(url, keys);
     }
     return json({ ok: true });
   }

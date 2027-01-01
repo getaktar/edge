@@ -1,4 +1,4 @@
-export const VERSION = '1.0.1';
+export const VERSION = '1.1.0';
 export const APP = 'aktar-edge';
 /** What this version can do; the apps show only what the deployed Worker lists. */
 export const FEATURES = ['stats', 'events', 'notify', 'limits', 'links', 'feedback', 'origins', 'redirects'] as const;

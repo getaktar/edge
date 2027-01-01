@@ -26,8 +26,8 @@ export interface Harness {
   bucket(): Promise<R2Bucket>;
   db(): Promise<D1Database>;
   settle(): Promise<void>;
-  /** With `controls`: makes D1 fail, or moves the Worker's clock forward. */
-  control(change: { fail?: boolean; skip?: number }): Promise<void>;
+  /** With `controls`: makes D1 fail or answer late (ms), or moves the Worker's clock forward. Returns the D1 round trips so far. */
+  control(change: { fail?: boolean; delay?: number; skip?: number }): Promise<number>;
   dispose(): Promise<void>;
 }
 
@@ -38,29 +38,32 @@ export const BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) AppleWebKit
 const CONTROLS = `
 import edge from './aktar-edge.mjs';
 const now = Date.now.bind(Date);
-let skipped = 0, fail = false;
+let skipped = 0, fail = false, delay = 0, calls = 0;
 Date.now = () => now() + skipped;
-const check = () => {
+const check = async () => {
+  calls++;
+  if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
   if (fail) throw new Error('D1_ERROR: over the daily limit');
 };
 const statement = (real) => ({
   real,
   bind: (...args) => statement(real.bind(...args)),
-  first: async (...args) => (check(), real.first(...args)),
-  all: async () => (check(), real.all()),
-  run: async () => (check(), real.run()),
+  first: async (...args) => (await check(), real.first(...args)),
+  all: async () => (await check(), real.all()),
+  run: async () => (await check(), real.run()),
 });
 const database = (real) => ({
   prepare: (sql) => statement(real.prepare(sql)),
-  batch: async (list) => (check(), real.batch(list.map((s) => s.real))),
+  batch: async (list) => (await check(), real.batch(list.map((s) => s.real))),
 });
 export default {
   fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/__control') {
       if (url.searchParams.has('fail')) fail = url.searchParams.get('fail') === 'true';
+      if (url.searchParams.has('delay')) delay = Number(url.searchParams.get('delay'));
       skipped += Number(url.searchParams.get('skip') ?? 0);
-      return new Response('ok');
+      return new Response(String(calls));
     }
     return edge.fetch(request, { ...env, DB: database(env.DB) }, ctx);
   },
@@ -129,7 +132,8 @@ export async function start(options: { r2?: boolean; controls?: boolean } = {}):
       await new Promise((resolve) => setTimeout(resolve, 150));
     },
     async control(change) {
-      await mf.dispatchFetch(`${ORIGIN}/__control?${new URLSearchParams(Object.entries(change).map(([k, v]) => [k, String(v)]))}`);
+      const answer = await mf.dispatchFetch(`${ORIGIN}/__control?${new URLSearchParams(Object.entries(change).map(([k, v]) => [k, String(v)]))}`);
+      return Number(await answer.text());
     },
     dispose: () => mf.dispose(),
   };

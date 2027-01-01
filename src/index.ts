@@ -6,6 +6,7 @@
 // service. Spec: docs/aktar-edge.md in the Mac app's repository.
 
 import { admin } from './admin';
+import { cacheSeconds, cacheURL, fromCache, intoCache } from './cache';
 import { verifyLink } from './crypto';
 import type { Env } from './env';
 import { APP, FEATURES, RESERVED, VERSION, error, isBot, isUnfurler, json, keyFromPath, notFound } from './env';
@@ -60,22 +61,38 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext, url: UR
   if (isLimitedKey(key)) return limited(request, env, ctx, key);
 
   const ready = ensureSchema(env);
+  const counted = (status: number) => {
+    const hit = classify(key, request, isBot(request));
+    if (hit && status < 300) ctx.waitUntil(ready.then(() => count(env, key, hit, country(request))).catch(() => {}));
+  };
+  const cached = request.method === 'GET' ? cacheURL(url, key) : null;
+  if (cached) {
+    // Handled here too: a hit doesn't wait for the database.
+    ready.catch(() => {});
+    const hit = await fromCache(cached, request);
+    if (hit) {
+      counted(hit.status);
+      return hit;
+    }
+  }
+  const readAt = Date.now();
   // The page's settings are read next to the page itself. When the database
   // fails the page still goes out, without comments.
   const feedback =
     key.endsWith('.html') && request.method === 'GET'
       ? ready.then(() => Promise.all([pageSettings(env, key), readConfig(env)])).catch(() => 'failed' as const)
       : null;
-  const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD', { ready, lastKnown: true });
+  const fetched = await fetchObject(env, key, request, request.method as 'GET' | 'HEAD', { ready, lastKnown: ctx });
   if (!fetched) {
     const target = await findRedirect(env, url.hostname, path);
     if (target) return Response.redirect(target.startsWith('/') ? url.origin + target : target, 301);
     return notFound();
   }
-  const hit = classify(key, request, isBot(request));
-  if (hit && fetched.status < 300) ctx.waitUntil(count(env, key, hit, country(request)).catch(() => {}));
+  counted(fetched.status);
 
   let response = toResponse(fetched, request.method);
+  const seconds = cached ? cacheSeconds(fetched.status, response.headers) : 0;
+  if (cached && seconds > 0) ctx.waitUntil(intoCache(cached, response.clone(), seconds, readAt));
   if (feedback && fetched.status === 200 && (fetched.headers.get('content-type') ?? '').startsWith('text/html')) {
     const answer = await feedback;
     if (answer === 'failed') {

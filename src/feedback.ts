@@ -3,7 +3,7 @@
 // isn't changed: when the Worker serves a page that has them on, it adds the
 // widget with HTMLRewriter and lets the page's CSP load it.
 
-import { readConfig, turnstileSecret } from './config';
+import { primeConfig, readConfig, turnstileSecret } from './config';
 import { hex, sha256 } from './crypto';
 import type { Env } from './env';
 import { error, json, now, readJSON } from './env';
@@ -60,27 +60,50 @@ async function remember(env: Env, hash: string, action: string): Promise<void> {
   ]);
 }
 
-export async function listComments(env: Env, page: string, limit = 200) {
-  const { results } = await env.DB.prepare(`SELECT id, name, body, at FROM comments WHERE page = ? ORDER BY id DESC LIMIT ?`).bind(page, limit).all<{ id: number; name: string; body: string; at: number }>();
+interface CommentRow {
+  id: number;
+  name: string;
+  body: string;
+  at: number;
+}
+
+const commentsQuery = (env: Env, page: string, limit: number) => env.DB.prepare(`SELECT id, name, body, at FROM comments WHERE page = ? ORDER BY id DESC LIMIT ?`).bind(page, limit);
+const reactionsQuery = (env: Env, page: string) => env.DB.prepare(`SELECT emoji, count FROM reactions WHERE page = ?`).bind(page);
+
+export async function listComments(env: Env, page: string, limit = 200): Promise<CommentRow[]> {
+  const { results } = await commentsQuery(env, page, limit).all<CommentRow>();
   return (results ?? []).reverse();
 }
 
 export async function reactionCounts(env: Env, page: string): Promise<Record<string, number>> {
-  const { results } = await env.DB.prepare(`SELECT emoji, count FROM reactions WHERE page = ?`).bind(page).all<{ emoji: string; count: number }>();
+  const { results } = await reactionsQuery(env, page).all<{ emoji: string; count: number }>();
+  return countsOf(results ?? []);
+}
+
+function countsOf(rows: { emoji: string; count: number }[]): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const row of results ?? []) if (row.count > 0) out[row.emoji] = row.count;
+  for (const row of rows) if (row.count > 0) out[row.emoji] = row.count;
   return out;
 }
 
 /** GET /_aktar/v1/feedback?page=… : what the widget shows. */
 export async function getFeedback(env: Env, url: URL): Promise<Response> {
   const page = url.searchParams.get('page') ?? '';
-  const settings = page ? await pageSettings(env, page) : null;
+  if (!page) return error(404, 'Comments are off for this page.');
+  // One round trip; what the page has turned off is left out below.
+  const [pages, comments, reactions, meta] = await env.DB.batch([
+    env.DB.prepare(`SELECT * FROM pages WHERE page = ?`).bind(page),
+    commentsQuery(env, page, 200),
+    reactionsQuery(env, page),
+    env.DB.prepare(`SELECT k, v FROM meta`),
+  ]);
+  const settings = pages.results?.[0] as PageRow | undefined;
   if (!settings) return error(404, 'Comments are off for this page.');
+  primeConfig((meta.results ?? []) as { k: string; v: string }[]);
   const config = await readConfig(env);
   return json({
-    comments: settings.comments === 1 ? await listComments(env, page) : null,
-    reactions: settings.reactions === 1 ? await reactionCounts(env, page) : null,
+    comments: settings.comments === 1 ? ((comments.results ?? []) as unknown as CommentRow[]).reverse() : null,
+    reactions: settings.reactions === 1 ? countsOf((reactions.results ?? []) as { emoji: string; count: number }[]) : null,
     emoji: EMOJI,
     turnstileSiteKey: settings.comments === 1 && config.hasTurnstileSecret ? config.turnstileSiteKey : null,
   });

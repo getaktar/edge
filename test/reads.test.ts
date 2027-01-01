@@ -23,8 +23,8 @@ beforeAll(async () => {
   const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   origins = [{ id: 'b2', kind: 's3', endpoint, bucket: 'newbucket', region: 'auto', pathStyle: true, accessKeyId: 'KEYID', secretAccessKey: 'SECRET' }, { kind: 'r2' }];
   h = await start({ controls: true });
-  await h.put('both.txt', 'r2 copy', 'text/plain');
-  await h.put('old.txt', 'only r2', 'text/plain');
+  await h.put('both.txt', 'r2 copy..', 'text/plain');
+  await h.put('old.txt', 'only r2 here', 'text/plain');
   await h.put(PAGE, '<html><body>page</body></html>', 'text/html; charset=utf-8');
   await h.put(LIMITED, 'limited');
 });
@@ -36,33 +36,78 @@ afterAll(async () => {
 const text = async (path: string) => (await h.fetch(path)).text();
 
 describe('an old origin list', () => {
-  it('is never used once the database has a newer one', async () => {
+  // HEAD: it takes the same way to the origins as GET and is never cached.
+  const from = async (path: string) => Number((await h.fetch(path, { method: 'HEAD' })).headers.get('content-length'));
+  /** The first request after 30 seconds may still use the old list; the next one has the new. */
+  const later = async (path: string) => {
+    await h.control({ skip: 31_000 });
+    await h.fetch(path, { method: 'HEAD' });
+    await h.settle();
+  };
+
+  it('is replaced after one request once the database has a newer one', async () => {
     const db = await h.db();
     await h.admin('origins', { method: 'PUT', body: { origins } });
     const { results } = await db.prepare(`SELECT * FROM origins`).all<Record<string, unknown>>();
     expect(results).toHaveLength(2);
     await h.admin('origins', { method: 'DELETE' });
-    expect(await text('/both.txt')).toBe('r2 copy');
+    expect(await from('/both.txt')).toBe(9);
 
     // Another isolate starts the move; this one still knows R2 alone.
     for (const row of results) {
       const names = Object.keys(row);
       await db.prepare(`INSERT INTO origins (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).bind(...Object.values(row)).run();
     }
-    await h.control({ skip: 31_000 });
-    expect(await text('/both.txt')).toBe('s3 copy');
-    expect(await text('/old.txt')).toBe('only r2');
+    await later('/both.txt');
+    expect(await from('/both.txt')).toBe(7);
+    expect(await from('/old.txt')).toBe(12);
 
     // And ends it: the new bucket alone.
     await db.prepare(`DELETE FROM origins WHERE kind = 'r2'`).run();
-    await h.control({ skip: 31_000 });
-    expect((await h.fetch('/old.txt')).status).toBe(404);
-    expect(await text('/both.txt')).toBe('s3 copy');
+    await later('/both.txt');
+    expect((await h.fetch('/old.txt', { method: 'HEAD' })).status).toBe(404);
+    expect(await from('/both.txt')).toBe(7);
 
     // Back to R2 alone.
     await db.prepare(`DELETE FROM origins`).run();
+    await later('/both.txt');
+    expect(await from('/both.txt')).toBe(9);
+  });
+
+  it('is read again before saying a file is gone', async () => {
+    const db = await h.db();
+    await h.admin('origins', { method: 'PUT', body: { origins } });
+    const { results } = await db.prepare(`SELECT * FROM origins`).all<Record<string, unknown>>();
+    await h.admin('origins', { method: 'PUT', body: { origins: [origins[0]] } });
+    expect((await h.fetch('/old.txt', { method: 'HEAD' })).status).toBe(404);
+    const r2 = results.find((row) => row.kind === 'r2')!;
+    const names = Object.keys(r2);
+    await db.prepare(`INSERT INTO origins (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).bind(...Object.values(r2)).run();
     await h.control({ skip: 31_000 });
-    expect(await text('/both.txt')).toBe('r2 copy');
+    expect((await h.fetch('/old.txt', { method: 'HEAD' })).status).toBe(200);
+    await h.admin('origins', { method: 'DELETE' });
+  });
+
+  it("doesn't hold up a public file for a few minutes, and never opens a private one", async () => {
+    const expires = Math.floor(Date.now() / 1000) + 86_400;
+    const { url } = await (await h.admin('links', { method: 'POST', body: { key: 'old.txt', expires } })).json<{ url: string }>();
+    await h.fetch('/old.txt', { method: 'HEAD' });
+    const took = async (path: string) => {
+      const start = Date.now();
+      expect((await h.fetch(path, { method: 'HEAD' })).status).toBe(200);
+      return Date.now() - start;
+    };
+    await h.control({ skip: 31_000, delay: 1000 });
+    try {
+      expect(await took('/old.txt')).toBeLessThan(700);
+      expect(await took(new URL(url).pathname)).toBeGreaterThan(900);
+      await new Promise((resolve) => setTimeout(resolve, 1300));
+      // Too old to use: the visitor waits for the current one.
+      await h.control({ skip: 6 * 60_000 });
+      expect(await took('/old.txt')).toBeGreaterThan(900);
+    } finally {
+      await h.control({ delay: 0 });
+    }
   });
 });
 
@@ -73,12 +118,12 @@ describe('when the database fails', () => {
     const expires = Math.floor(Date.now() / 1000) + 86_400;
     const link = async () => new URL((await (await h.admin('links', { method: 'POST', body: { key: 'old.txt', expires } })).json<{ url: string }>()).url).pathname;
     const open = await link();
-    expect(await text(open)).toBe('only r2');
+    expect(await text(open)).toBe('only r2 here');
     expect(await text('/' + PAGE)).toContain('aktar-feedback');
 
     await h.control({ skip: 31_000, fail: true });
     try {
-      expect(await text('/old.txt')).toBe('only r2');
+      expect(await text('/old.txt')).toBe('only r2 here');
       expect((await h.fetch('/old.txt', { method: 'HEAD' })).status).toBe(200);
       const page = await h.fetch('/' + PAGE);
       expect(page.status).toBe(200);

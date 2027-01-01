@@ -44,6 +44,9 @@ afterAll(async () => {
 
 const s3 = () => ({ id: 'b2', kind: 's3', endpoint, bucket: 'newbucket', region: 'us-west-004', pathStyle: true, accessKeyId: 'KEYID', secretAccessKey: 'SECRETVALUE' });
 
+/** Past the cache, which knows files by key alone and may keep one from the list before for a minute. */
+const uncached = { headers: { 'if-unmodified-since': new Date(Date.now() + 86_400_000).toUTCString() } };
+
 describe('origins', () => {
   it('reads the R2 binding alone by default', async () => {
     const list = await (await h.admin('origins')).json<{ origins: unknown[]; r2: boolean }>();
@@ -75,8 +78,8 @@ describe('origins', () => {
   it('keeps a stored secret when it is left out', async () => {
     const put = await h.admin('origins', { method: 'PUT', body: { origins: [{ kind: 'r2' }, { ...s3(), secretAccessKey: undefined }] } });
     expect(put.status).toBe(200);
-    expect(await (await h.fetch('/both.txt')).text()).toBe('r2 copy');
-    expect(await (await h.fetch('/2026/12/moved.png')).text()).toBe('from s3');
+    expect(await (await h.fetch('/both.txt', uncached)).text()).toBe('r2 copy');
+    expect(await (await h.fetch('/2026/12/moved.png', uncached)).text()).toBe('from s3');
   });
 
   it('works without an R2 binding', async () => {
@@ -93,6 +96,6 @@ describe('origins', () => {
 
   it('can go back to R2 alone', async () => {
     await h.admin('origins', { method: 'DELETE' });
-    expect((await h.fetch('/2026/12/moved.png')).status).toBe(404);
+    expect((await h.fetch('/2026/12/moved.png', uncached)).status).toBe(404);
   });
 });

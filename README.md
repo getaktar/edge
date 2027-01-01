@@ -24,6 +24,22 @@ analytics; the only thing kept about a visitor is the country Cloudflare
 reports. Comments and reactions use a salted hash of the address that
 changes daily for rate limits, never the address itself.
 
+## Caching
+
+On your own domain, a public file of up to 8 MB is kept in Cloudflare's cache
+for at most 60 seconds (less when its own `Cache-Control` says so) in each
+data centre that served it. Views and downloads are counted all the same, and
+the headers visitors get don't change.
+
+**A file you delete or replace may stay visible for up to 60 seconds.** An app
+that reports a deletion (`admin/forget`) clears the data centre it talks to at
+once; the others follow within the minute.
+
+Never cached: files with a download limit, private links, share pages and
+other HTML, JSON, encrypted files, files that expire (`tmp/`), Aktar's own
+files in dot folders, and anything uploaded with `no-store`, `no-cache` or
+`private`. On a `workers.dev` address nothing is cached.
+
 ## How the apps set it up
 
 Aktar's destination settings have **Set Up Aktar Edge…**. You create one

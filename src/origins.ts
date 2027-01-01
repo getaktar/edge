@@ -50,6 +50,13 @@ export function describe(row: OriginRow) {
 
 let cache: { at: number; rows: OriginRow[] } | null = null;
 
+const FRESH_MS = 30_000;
+/** How old a list may be and still place a public file while a newer one is read. */
+const USABLE_MS = 5 * 60_000;
+/** A list being read already isn't asked for again by every request meanwhile. */
+const RETRY_MS = 5_000;
+let refreshedAt = 0;
+
 export function clearOriginCache(): void {
   cache = null;
 }
@@ -61,7 +68,11 @@ export function primeOrigins(rows: OriginRow[]): OriginRow[] {
 }
 
 export async function listOrigins(env: Env): Promise<OriginRow[]> {
-  if (cache && Date.now() - cache.at < 30_000) return cache.rows;
+  if (cache && Date.now() - cache.at < FRESH_MS) return cache.rows;
+  return readOrigins(env);
+}
+
+async function readOrigins(env: Env): Promise<OriginRow[]> {
   const { results } = await env.DB.prepare(`SELECT * FROM origins ORDER BY position`).all<OriginRow>();
   return primeOrigins(results ?? []);
 }
@@ -153,8 +164,12 @@ export interface FetchOptions {
   ready: Promise<void>;
   /** Whether the visitor may have the object. Nothing is handed out before it says yes. */
   allowed?: Promise<boolean>;
-  /** Fall back to the last list this isolate read when the database fails. */
-  lastKnown?: boolean;
+  /**
+   * For public files: use the last list this isolate read, for a few minutes
+   * while a newer one is read after the answer, and for as long as the
+   * database fails. Never decides whether a visitor may have the object.
+   */
+  lastKnown?: ExecutionContext;
 }
 
 /**
@@ -170,8 +185,31 @@ export async function fetchObject(env: Env, key: string, request: Request, metho
   // Looked at below, maybe only after the database has failed.
   early?.catch(() => {});
   let used = false;
+  const firstOf = async (origins: OriginRow[]): Promise<Fetched | null> => {
+    for (const origin of origins) {
+      const isGuess = !!guess && samePlace(origin, guess);
+      const found = await (isGuess ? early! : read(env, origin, key, request, method));
+      if (found) {
+        used = isGuess;
+        return { ...found, origin: origin.id };
+      }
+    }
+    return null;
+  };
   try {
     let failure: unknown = null;
+    if (options.lastKnown && known && !options.allowed) {
+      const age = Date.now() - known.at;
+      if (age >= FRESH_MS && age < USABLE_MS) {
+        if (Date.now() - refreshedAt >= RETRY_MS) {
+          refreshedAt = Date.now();
+          options.lastKnown.waitUntil(options.ready.then(() => readOrigins(env)).then(() => {}, () => {}));
+        }
+        const found = await firstOf(withDefault(env, known.rows));
+        // Not in the old list's places: only the current list can say it's gone.
+        if (found) return found;
+      }
+    }
     const list = options.ready
       .then(() => activeOrigins(env))
       .catch((cause) => {
@@ -181,14 +219,8 @@ export async function fetchObject(env: Env, key: string, request: Request, metho
       });
     const [allowed, origins] = await Promise.all([options.allowed ?? true, list]);
     if (!allowed) return null;
-    for (const origin of origins) {
-      const isGuess = !!guess && samePlace(origin, guess);
-      const found = await (isGuess ? early! : read(env, origin, key, request, method));
-      if (found) {
-        used = isGuess;
-        return { ...found, origin: origin.id };
-      }
-    }
+    const found = await firstOf(origins);
+    if (found) return found;
     // An old list can't prove that the object is gone.
     if (failure) throw failure;
     return null;

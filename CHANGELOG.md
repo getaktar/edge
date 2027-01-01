@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
+- Public files that many people open are answered from Cloudflare's cache for
+  up to a minute (up to 8 MB, on your own domain), and are still counted. A
+  file you delete or replace may stay visible for up to 60 seconds. Limited
+  files, private links, share pages, encrypted and expiring files are never
+  cached.
+- Files no longer wait for the database every half minute.
+- Comments and reactions on share pages show up sooner.
+
 ## [1.0.1] - 2026-12-29
 
 - Files, share pages and private links start to load faster, most of all
