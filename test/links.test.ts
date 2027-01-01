@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { fileURLToPath } from 'node:url';
 import { start, type Harness } from './helpers';
 
 const vectors = JSON.parse(readFileSync(new URL('../vectors/edge-vectors.json', import.meta.url), 'utf8'));
@@ -18,7 +17,8 @@ describe('signed links match the shared vectors', () => {
   it('signs like scripts/vectors.mjs', async () => {
     const mf = new Miniflare(convertV4MiniflareOptions({
       modules: true,
-      scriptPath: fileURLToPath(new URL('../dist/aktar-edge.mjs', import.meta.url)),
+      // The vectors' links end on 2027-01-01, and a past date isn't signed: the clock stands before it.
+      script: `Date.now = () => ${(Math.min(...vectors.links.map((link: { expires: number }) => link.expires)) - 3600) * 1000};\n${readFileSync(new URL('../dist/aktar-edge.mjs', import.meta.url), 'utf8')}`,
       compatibilityDate: '2026-12-01',
       d1Databases: ['DB'],
       r2Buckets: ['BUCKET'],
